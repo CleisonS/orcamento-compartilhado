@@ -1,0 +1,9 @@
+data/
+.env
+node_modules/
+*.sqlite*
+*.pdf
+*.db
+*.db-wal
+*.db-shm
+__pycache__/

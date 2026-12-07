@@ -161,9 +161,9 @@ function passwordMatches(password, stored = dummyPassword) {
   return timingSafeEqual(Buffer.from(passwordHash(password, stored.split(':')[0])), Buffer.from(stored));
 }
 
-const sessionSeconds = 12 * 3600;
 function sessionKey(req) { return req.headers.cookie?.split('; ').find(piece => piece.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1); }
-function setSession(res, user) {
+function setSession(res, user, remember) {
+  const sessionSeconds = remember === true ? 7 * 24 * 3600 : 12 * 3600;
   const value = token();
   db.prepare('DELETE FROM sessions WHERE expires<=?').run(Date.now());
   db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(hash(value), user.id, Date.now() + sessionSeconds * 1000);
@@ -326,7 +326,7 @@ async function api(req, res, url) {
     if (!valid || !account?.password || step < 0) fail('Confira e-mail, senha e código do autenticador.', 401);
     db.prepare('UPDATE users SET last_step=? WHERE id=?').run(step, account.id);
     attempts.delete(`email:${email}`);
-    setSession(res, account);
+    setSession(res, account, input.remember);
     return { user: { id: account.id, name: account.name, role: account.role }, demo };
   }
   if (!demo && path.startsWith('/api/activate/') && method === 'POST') {
@@ -347,7 +347,7 @@ async function api(req, res, url) {
       const step = totpStep(account.secret, text(input.otp, 6));
       if (step < 0) fail('Confira o código do autenticador.');
       db.prepare('UPDATE users SET password=?, invitation=NULL, expires=NULL, last_step=? WHERE id=?').run(passwordHash(password), step, account.id);
-      setSession(res, account);
+      setSession(res, account, input.remember);
       if (account.role === 'admin') {
         try { unlinkSync(join(dataDir, 'Primeiro acesso.txt')); }
         catch (error) { if (error.code !== 'ENOENT') console.error('Não foi possível remover o arquivo de ativação.'); }

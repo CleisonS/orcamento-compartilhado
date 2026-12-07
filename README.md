@@ -84,7 +84,7 @@ npm start
 4. Em **Ajustes → Acesso ao orçamento**, gere o convite para a segunda conta. A pessoa convidada configura senha e autenticador próprios. Os dois podem editar os lançamentos.
 5. No Safari, abra o menu de compartilhamento e escolha **Adicionar à Tela de Início**, se quiser abrir o site por um ícone.
 
-O app usa sessões com expiração de 12 horas, cookies `HttpOnly` e `Secure` em HTTPS, verificação de origem em gravações e limite de tentativas de autenticação. A revogação invalida as sessões do participante. O servidor de produção deve manter o relógio sincronizado e o banco deve ficar restrito ao usuário do serviço. O arquivo contém valores financeiros e material de autenticação. Mantenha o armazenamento e as cópias criptografados.
+O app usa sessões com expiração de 12 horas ou de 7 dias ao marcar **Manter conectado por 7 dias neste dispositivo**. Usa cookies `HttpOnly` e `Secure` em HTTPS, verificação de origem em gravações e limite de tentativas de autenticação. Sair encerra a sessão atual, e a revogação invalida as sessões do participante. O servidor de produção deve manter o relógio sincronizado e o banco deve ficar restrito ao usuário do serviço. O arquivo contém valores financeiros e material de autenticação. Mantenha o armazenamento e as cópias criptografados.
 
 ### Recuperar acesso
 

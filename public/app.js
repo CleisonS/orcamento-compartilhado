@@ -600,10 +600,11 @@ function renderAuth(stage = 'login', setup = {}) {
   const fieldsMarkup = login ? field('E-mail', input('email', '', 'required type="email" autocomplete="username"')) : '';
   const password = start ? '' : field('Senha', input('password', '', `required type="password" maxlength="256" autocomplete="${login ? 'current-password' : 'new-password'}"${login ? '' : ' minlength="12"'}`));
   const otp = start ? '' : field('Código de 6 dígitos', input('otp', '', 'required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"'));
+  const remember = start ? '' : '<label class="inline-check"><input type="checkbox" name="remember">Manter conectado por 7 dias neste dispositivo</label>';
   const setupHint = login ? 'Use seu e-mail, sua senha e o código do autenticador.' : start ? 'Digite o código de uso único que você recebeu.' : 'Escaneie o QR code com seu autenticador. Depois, digite o código de 6 dígitos que ele mostrar.';
   app.innerHTML = `<main class="auth-shell"><section class="auth panel">${brand()}<h1>${login ? 'Entrar no orçamento' : 'Ativar acesso'}</h1><p class="muted">${setupHint}</p>
     ${stage === 'finish' ? `<div class="notice-box"><strong>${esc(setup.email)}</strong><img class="activation-qr" src="${esc(setup.qr)}" width="204" height="204" alt="QR code para configurar o autenticador"><details><summary>Configurar sem QR code</summary><p>Insira esta chave no autenticador e escolha a opção baseada em tempo.</p><code class="secret">${esc(setup.secret)}</code></details></div>` : ''}
-    <form><div class="fields">${fieldsMarkup}${start ? field('Código de convite', input('invitation', '', 'required autocomplete="off" autocapitalize="none" spellcheck="false"')) : ''}${password}${otp}</div>
+    <form><div class="fields">${fieldsMarkup}${start ? field('Código de convite', input('invitation', '', 'required autocomplete="off" autocapitalize="none" spellcheck="false"')) : ''}${password}${otp}${remember}</div>
     <div class="form-error" role="alert" hidden></div><button type="submit" class="button primary">${login ? 'Entrar' : start ? 'Continuar' : 'Ativar conta'}</button></form>
     ${action(login ? 'Tenho um convite' : 'Voltar ao login', login ? 'activation' : 'auth', 'link')}${themePicker()}</section></main>`;
   formHandler(app.querySelector('form'), async payload => {
@@ -612,7 +613,7 @@ function renderAuth(stage = 'login', setup = {}) {
       renderAuth('finish', { ...result, invitation: payload.invitation });
       return;
     }
-    session = await request(login ? 'login' : 'activate/finish', 'POST', { ...payload, invitation: setup.invitation });
+    session = await request(login ? 'login' : 'activate/finish', 'POST', { ...payload, invitation: setup.invitation, remember: payload.remember === 'on' });
     await load();
   });
 }

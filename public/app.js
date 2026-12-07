@@ -16,6 +16,7 @@ const symbols = { expense: '↗', income: '↙', credit: '▱', bill: '▤', pay
 const filters = { search: '', category: '', method: '', actor: '', card: '' };
 const themeOptions = { system: 'Do dispositivo', light: 'Claro', dark: 'Escuro' };
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let theme = 'system';
 try {
   const saved = localStorage.getItem('em-comum-theme');
@@ -33,6 +34,7 @@ systemTheme.addEventListener('change', applyTheme);
 let session, data, selectedMonth, view = 'month', noticeTimer, loadVersion = 0, auditRows = [], members = [];
 let historyView = 'entries', assetView = 'allocation', wealth, wealthChart;
 let investmentData, investmentFilter = '';
+let expandedInvoice = false, billView = 'all', billReceipt, animateMonth = false, numberFrame;
 const symbolsTime = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' });
 const assetTypes = { reserve: 'Reserva', investment: 'Investimento', property: 'Bem', debt: 'Dívida' };
 
@@ -80,6 +82,7 @@ function header() {
   </div></header>`;
 }
 function render() {
+  if (numberFrame) cancelAnimationFrame(numberFrame);
   const name = session.user.name;
   const status = session.demo ? 'Demonstração' : 'Orçamento conjunto';
   const pages = { month: overview, history, cards, bills, investments, settings };
@@ -88,6 +91,36 @@ function render() {
     ${session.demo ? '' : `<button data-action="logout">${icon('↪')}Sair</button>`}</div></aside>
     <main class="content"><div class="mobile-brand">${brand()}<span class="badge">${status}</span></div>${header()}${pages[view]()}</main>
     <nav class="mobile-nav" aria-label="Navegação principal">${nav()}</nav></div>`;
+}
+
+function animateAmounts(items) {
+  if (reducedMotion.matches) return;
+  const targets = items.map(([id, from, to]) => [document.getElementById(id), from, to]).filter(([node, from, to]) => node && from != null && to != null && from !== to);
+  if (!targets.length) return;
+  let start;
+  for (const [node, from] of targets) node.textContent = money(from);
+  const tick = now => {
+    start ??= now;
+    const progress = Math.min(1, (now - start) / 580);
+    for (const [node, from, to] of targets) node.textContent = money(Math.round(from + (to - from) * (1 - (1 - progress) ** 3)));
+    if (progress < 1) numberFrame = requestAnimationFrame(tick);
+  };
+  numberFrame = requestAnimationFrame(tick);
+}
+
+function balanceChart(series) {
+  if (!series?.length) return '';
+  const values = series.map(point => point.amount);
+  const min = Math.min(...values), max = Math.max(...values);
+  const points = values.map((value, index) => [6 + index * 588 / Math.max(1, values.length - 1), min === max ? 45 : 78 - ((value - min) / (max - min)) * 66]);
+  let line = `M${points[0].join(' ')}`;
+  for (let index = 1; index < points.length; index++) {
+    const [left, top] = points[index - 1], [right, bottom] = points[index];
+    const mid = (left + right) / 2;
+    line += ` C${mid} ${top} ${mid} ${bottom} ${right} ${bottom}`;
+  }
+  const first = series[0], last = series.at(-1);
+  return `<div class="balance-chart"><svg viewBox="0 0 600 88" preserveAspectRatio="none" role="img" aria-label="Saldo de ${money(first.amount)} no início do período a ${money(last.amount)} no fim"><defs><linearGradient id="balance-aurora-fill" x2="0" y2="1"><stop stop-color="#c5edae" stop-opacity=".25"/><stop offset="1" stop-color="#c5edae" stop-opacity="0"/></linearGradient></defs><path d="${line} L594 88 L6 88 Z" fill="url(#balance-aurora-fill)"/><path class="balance-signal" d="${line}" fill="none" stroke="currentColor" stroke-width="2.5" vector-effect="non-scaling-stroke" pathLength="1"/></svg><div class="balance-dates"><span>${date(first.date).slice(0, 5)}</span><span>${date(last.date).slice(0, 5)}</span></div></div>`;
 }
 
 function investments() {
@@ -142,12 +175,16 @@ function overview() {
   const upcoming = future.filter(item => item.month === upcomingMonth);
   const upcomingTotal = upcoming.reduce((sum, item) => sum + item.outstanding, 0);
   const dueDates = [...new Set(upcoming.map(item => date(item.due).slice(0, 5)))];
-  const upcomingCard = upcomingMonth ? `<button class="stat next-invoice" data-action="view-invoice" data-value="${upcomingMonth}"><div><span>${upcoming.length === 1 ? 'Próxima fatura' : 'Próximas faturas'} · ${titleCase(monthLabel(upcomingMonth))}</span><small>${dueDates.length === 1 ? 'Vence em' : 'Vencimentos'} ${dueDates.join(', ')}</small></div><strong>${money(upcomingTotal)}</strong></button>` : '';
+  const nextRows = upcoming.map(item => {
+    const recent = item.items.slice(0, 4).map(entry => `<div class="upcoming-row"><span>${esc(entry.description)}${entry.importInstallment ? ` · ${esc(entry.importInstallment)}` : entry.parts > 1 ? ` · ${entry.part}/${entry.parts}` : ''}</span><strong>${money(entry.amount)}</strong></div>`).join('');
+    return `<section class="upcoming-card"><div class="upcoming-row"><h3>${esc(cardName(item.cardId))}</h3><strong>${money(item.outstanding)}</strong></div>${recent}${item.items.length > 4 ? `<small>Mais ${item.items.length - 4} lançamento(s) na fatura.</small>` : ''}</section>`;
+  }).join('');
+  const upcomingCard = upcomingMonth ? `<section class="stat next-invoice-wrap"><button class="stat next-invoice" type="button" data-action="expand-invoice" aria-expanded="${expandedInvoice}" aria-controls="upcoming-invoice"><div><span>${upcoming.length === 1 ? 'Próxima fatura' : 'Próximas faturas'} · ${titleCase(monthLabel(upcomingMonth))}</span><small>${dueDates.length === 1 ? 'Vence em' : 'Vencimentos'} ${dueDates.join(', ')}</small></div><strong>${money(upcomingTotal)} <span class="invoice-chevron" aria-hidden="true">⌄</span></strong></button><div id="upcoming-invoice" class="invoice-disclosure" data-open="${expandedInvoice}" ${expandedInvoice ? '' : 'inert'}><div class="invoice-disclosure-inner"><div class="invoice-preview">${nextRows}${action('Ver fatura completa', 'view-invoice', 'link', upcomingMonth)}</div></div></div></section>` : '';
   const recent = monthEntries().slice(0, 6);
   const max = Math.max(1, ...data.spending.map(([, sum]) => Math.abs(sum)));
   const graph = data.spending.length ? `<div class="bars">${data.spending.slice(0, 7).map(([category, sum]) => `<div><div class="bar-label"><span>${esc(category)}</span><b class="${sum < 0 ? 'negative' : ''}">${money(sum)}</b></div><progress class="bar" max="${max}" value="${Math.abs(sum)}" aria-label="${esc(category)}"></progress></div>`).join('')}</div>` : empty('As categorias aparecem após o primeiro gasto do mês.');
-  return `<div class="overview"><section class="balance"><div><p class="caption">${caption} · ${esc(data.opening.name)}</p><p class="amount">${money(data.balance)}</p></div>
-    <p class="balance-footer">Após compromissos ${data.projected == null ? '—' : `<strong>${money(data.projected)}</strong>`}</p></section>
+  return `<div class="overview"><section class="balance aurora-balance${animateMonth ? ' aurora-animate' : ''}"><div><p class="caption">${caption} · ${esc(data.opening.name)}</p><p class="amount" id="overview-balance" aria-label="${money(data.balance)}">${money(data.balance)}</p>
+    <p class="balance-footer">Após compromissos ${data.projected == null ? '—' : `<strong id="overview-forecast" aria-label="${money(data.projected)}">${money(data.projected)}</strong>`}</p></div>${balanceChart(data.balanceSeries)}</section>
     <div class="stats">${stats.map(([symbol, label, amount, name]) => `<button class="stat" data-action="detail" data-value="${name}"><b aria-hidden="true">${symbol}</b><span>${label}</span><strong>${money(amount)}</strong></button>`).join('')}${upcomingCard}</div></div>
     <div class="lower">${panel('Movimentações recentes', '', recent.length ? `<div class="list">${recent.map(entryRow).join('')}</div>` : empty('Nenhuma movimentação neste mês.'), action('Ver histórico', 'nav', 'link', 'history'))}
     <div>${panel('Gastos por categoria', 'Inclui as parcelas da fatura do mês.', graph)}${data.inflows.length ? panel('Entradas por origem', '', `<div class="bars">${data.inflows.map(([label, sum]) => `<div class="bar-label"><span>${esc(label)}</span><b>${money(sum)}</b></div>`).join('')}</div>`) : ''}</div></div>`;
@@ -274,9 +311,17 @@ function invoicePanel(invoice) {
     <div class="list">${invoice.items.map(item => `<button class="row" data-action="edit" data-value="${esc(item.entryId)}"><span class="row-icon" aria-hidden="true">${item.amount < 0 ? '↶' : '▱'}</span><span><strong>${esc(item.description)}</strong><small>${esc(item.category)}${item.importInstallment ? ` · Parcela ${esc(item.importInstallment)}` : item.parts > 1 ? ` · Parcela ${item.part} de ${item.parts}` : ''}</small></span><span class="money">${money(item.amount)}</span></button>`).join('')}${invoice.payments.map(entryRow).join('')}</div>`,
     invoice.outstanding ? action('Registrar pagamento', 'pay-invoice', '', invoice.key) : '<span class="badge">Sem saldo a pagar</span>');
 }
+function billsForReport(report) {
+  return report.entries.filter(item => item.type === 'bill' && (item.date.startsWith(report.month) || item.paidDate?.startsWith(report.month) || (item.date.slice(0, 7) < report.month && !item.paidDate))).sort((a, b) => a.date.localeCompare(b.date));
+}
+const pendingBillsAmount = report => billsForReport(report).filter(item => !item.paidDate).reduce((sum, item) => sum + item.amount, 0);
 function bills() {
-  const entries = data.entries.filter(item => item.type === 'bill' && (item.date.startsWith(data.month) || item.paidDate?.startsWith(data.month) || (item.date.slice(0, 7) < data.month && !item.paidDate))).sort((a, b) => a.date.localeCompare(b.date));
-  return panel('Contas e vencimentos', 'As contas recorrentes podem ser copiadas do mês anterior.', entries.length ? entries.map(item => `<div class="row"><span class="row-icon" aria-hidden="true">▤</span><span><strong>${esc(item.description)}</strong><small>${date(item.date)} · ${esc(item.category)}${item.recurring ? ' · Recorrente' : ''}</small></span><span class="money">${money(item.amount)}<small>${item.paidDate ? `Paga ${date(item.paidDate)}` : item.date < data.today ? 'Vencida' : 'A vencer'}</small></span><div class="actions wide-row">${action('Editar', 'edit', 'link', item.id)}${item.paidDate ? '' : action('Marcar como paga', 'pay-bill', '', item.id)}</div></div>`).join('') : empty('Nenhuma conta cadastrada neste mês.'), action('Copiar recorrentes', 'copy-bills'));
+  const all = billsForReport(data);
+  const entries = all.filter(item => billView === 'all' || Boolean(item.paidDate) === (billView === 'paid'));
+  const receipt = billReceipt ? `<p class="bill-receipt" role="status"><span aria-hidden="true">✓</span>${esc(billReceipt)} marcada como paga.</p>` : '';
+  const totals = `<div class="bill-totals"><div class="stat"><span>Saldo registrado</span><strong id="bill-balance" aria-label="${money(data.balance)}">${money(data.balance)}</strong></div><div class="stat"><span>Contas pendentes</span><strong id="bill-pending" aria-label="${money(pendingBillsAmount(data))}">${money(pendingBillsAmount(data))}</strong></div></div>`;
+  const actions = `<div class="actions bill-filters" aria-label="Filtrar contas">${[['all','Todas'],['open','Pendentes'],['paid','Pagas']].map(([key,label]) => `<button type="button" class="button ${billView === key ? 'primary' : ''}" data-action="bill-view" data-value="${key}" aria-pressed="${billView === key}">${label}</button>`).join('')}</div>`;
+  return receipt + totals + actions + panel('Contas e vencimentos', 'As contas recorrentes podem ser copiadas do mês anterior.', entries.length ? entries.map(item => `<div class="row"><span class="row-icon" aria-hidden="true">${item.paidDate ? '✓' : '▤'}</span><span><strong>${esc(item.description)}</strong><small>${date(item.date)} · ${esc(item.category)}${item.recurring ? ' · Recorrente' : ''}</small></span><span class="money">${money(item.amount)}<small>${item.paidDate ? `Paga ${date(item.paidDate)}` : item.date < data.today ? 'Vencida' : 'A vencer'}</small></span><div class="actions wide-row">${action('Editar', 'edit', 'link', item.id)}${item.paidDate ? '' : action('Marcar como paga', 'pay-bill', '', item.id)}</div></div>`).join('') : empty('Nenhuma conta neste filtro.'), action('Copiar recorrentes', 'copy-bills'));
 }
 
 function auditList() {
@@ -380,6 +425,13 @@ function entryDialog(existing = null, preset = {}) {
     });
     formHandler(form, async payload => {
       await request('entries', existing ? 'PUT' : 'POST', { ...payload, id: existing?.id, version: existing ? existing.version || 0 : undefined, requestId, type, amount: cents(payload.amount), parts: Number(payload.parts), recurring: Boolean(payload.recurring), cardId: payment ? values.cardId : payload.cardId, invoice: payment ? values.invoice : payload.invoice });
+      if (view === 'bills' && type === 'bill' && payload.paidDate && !existing?.paidDate) {
+        billReceipt = payload.description;
+        billView = 'paid';
+        dialog.close();
+        await load();
+        return;
+      }
       await afterSave(existing ? 'Lançamento atualizado.' : 'Lançamento registrado.');
     });
   }
@@ -567,6 +619,7 @@ function renderAuth(stage = 'login', setup = {}) {
 
 async function load() {
   const revision = ++loadVersion;
+  const previousReport = data;
   const fetchSettings = view === 'settings';
   try {
     const results = await Promise.all([
@@ -583,7 +636,13 @@ async function load() {
     if (revision !== loadVersion) return;
     wealth = nextWealth;
     investmentData = nextInvestments;
+    const changedMonth = Boolean(previousReport && previousReport.month !== data.month);
+    if (changedMonth) { expandedInvoice = false; billReceipt = null; }
+    animateMonth = changedMonth && view === 'month';
     render();
+    if (animateMonth) animateAmounts([['overview-balance', previousReport.balance, data.balance], ['overview-forecast', previousReport.projected, data.projected]]);
+    if (view === 'bills' && billReceipt && previousReport) animateAmounts([['bill-balance', previousReport.balance, data.balance], ['bill-pending', pendingBillsAmount(previousReport), pendingBillsAmount(data)]]);
+    animateMonth = false;
     drawWealthChart();
     if (investmentData?.due) updateInvestmentQuotes(revision).catch(() => {});
   } catch (error) {
@@ -621,7 +680,15 @@ document.addEventListener('click', async event => {
       dialog.replaceChildren();
       renderAuth();
     }
-    if (task === 'nav') { view = value; await load(); window.scrollTo(0, 0); }
+    if (task === 'nav') { if (view !== value) billReceipt = null; view = value; await load(); window.scrollTo(0, 0); }
+    if (task === 'bill-view') { billView = value; render(); document.querySelector('[data-action="bill-view"][aria-pressed="true"]')?.focus(); }
+    if (task === 'expand-invoice') {
+      expandedInvoice = !expandedInvoice;
+      button.setAttribute('aria-expanded', String(expandedInvoice));
+      const preview = document.querySelector('#upcoming-invoice');
+      preview.inert = !expandedInvoice;
+      preview.dataset.open = String(expandedInvoice);
+    }
     if (task === 'history-mode') { historyView = value; await load(); }
     if (task === 'asset-view') { assetView = value; render(); drawWealthChart(); }
     if (task === 'edit-wealth') editWealth();

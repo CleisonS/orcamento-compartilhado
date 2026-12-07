@@ -28,11 +28,16 @@ test('respeita aportes variáveis e débito de fatura sem lançar a compra duas 
   assert.equal(november.income, 592_500);
   assert.equal(november.outflow, 168_500);
   assert.equal(november.balance, 524_000);
+  assert.equal(november.balanceSeries[0].amount, opening.amount);
+  assert.equal(november.balanceSeries.at(-1).amount, november.balance);
   assert.equal(november.projected, 512_000);
   const december = summarize(snapshot, '2026-12', '2026-12-07');
   assert.equal(december.income, 204_000);
   assert.equal(december.outflow, 15_000);
   assert.equal(december.balance, 713_000);
+  assert.equal(december.balanceSeries[0].amount, november.balance);
+  assert.equal(december.balanceSeries.at(-1).date, '2026-12-07');
+  assert.equal(december.balanceSeries.at(-1).amount, december.balance);
   assert.equal(december.commitments, 17_001);
   assert.equal(december.projected, 695_999);
   assert.deepEqual(december.spending, [['Compras', 20_001]]);

@@ -93,6 +93,23 @@ export function summarize({ entries, cards, opening }, month, current = today())
   const thisMonth = flows.filter(flow => flow.date.startsWith(month));
   const asOf = month < current.slice(0, 7) ? monthDay(month, 31) : current;
   const balance = asOf < opening.date ? null : opening.amount + flows.filter(flow => flow.date >= opening.date && flow.date <= asOf).reduce((sum, flow) => sum + flow.amount, 0);
+  const balanceSeries = [];
+  const firstDay = `${month}-01` < opening.date ? opening.date : `${month}-01`;
+  if (firstDay.startsWith(month) && firstDay <= asOf) {
+    const amountsByDay = new Map();
+    let running = opening.amount;
+    for (const flow of flows) {
+      if (flow.date < opening.date || flow.date > asOf) continue;
+      if (flow.date < firstDay) running += flow.amount;
+      else amountsByDay.set(flow.date, (amountsByDay.get(flow.date) || 0) + flow.amount);
+    }
+    balanceSeries.push({ date: firstDay, amount: running });
+    for (let day = Number(firstDay.slice(-2)); day <= Number(asOf.slice(-2)); day++) {
+      const key = monthDay(month, day);
+      running += amountsByDay.get(key) || 0;
+      balanceSeries.push({ date: key, amount: running });
+    }
+  }
   const committedBills = entries.filter(item => item.type === 'bill' && item.date.slice(0, 7) <= month && (!item.paidDate || (month < current.slice(0, 7) && item.paidDate > asOf)));
   const invoiceList = invoices(entries, cards);
   const reportInvoices = month < current.slice(0, 7) ? invoices(entries.filter(item => item.date <= asOf), cards) : invoiceList;
@@ -117,7 +134,7 @@ export function summarize({ entries, cards, opening }, month, current = today())
     }
   }
   return {
-    balance, commitments, projected: balance === null ? null : balance - commitments,
+    balance, balanceSeries, commitments, projected: balance === null ? null : balance - commitments,
     income: thisMonth.filter(flow => flow.amount > 0).reduce((sum, flow) => sum + flow.amount, 0),
     outflow: -thisMonth.filter(flow => flow.amount < 0).reduce((sum, flow) => sum + flow.amount, 0),
     inflows: [...inflows], spending: [...spending].sort((a, b) => b[1] - a[1]), invoiceList, openBills: committedBills, openInvoices,

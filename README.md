@@ -8,6 +8,8 @@ Site de orçamento conjunto em português, pensado para o iPhone. Os dois partic
 | --- | --- |
 | Visão do mês | Entradas por origem, saídas pagas, saldo registrado, saldo após compromissos e gastos por categoria |
 | Histórico | Lançamentos de Pix, débito, crédito e outras formas de pagamento, com filtros e exportação em CSV |
+| Patrimônio | Saldos mensais de reservas, investimentos, bens e dívidas, evolução do patrimônio líquido e conferência com extratos |
+| Investimentos | Compras, vendas, preço médio, cotações, posições e proventos por mês para ações, FIIs, BDRs e ETFs |
 | Contas | Vencimentos, registro de pagamento e cópia de contas recorrentes do mês anterior |
 | Cartões | Compras parceladas, faturas por mês, pagamentos parciais ou totais e limite disponível estimado |
 | Importação Cresol | Leitura de PDF, conferência com o subtotal, seleção de compras e alerta de duplicatas |
@@ -96,6 +98,12 @@ Execute `node server.mjs backup /caminho/privado/orcamento-AAAA-MM-DD.sqlite` co
 Para testar a restauração, copie o backup como `orcamento.sqlite` para um diretório de dados novo e execute o app localmente apontando `DATA_DIR` para esse diretório. Confira o histórico e os saldos. Evite reutilizar arquivos auxiliares `-wal` e `-shm` de outra instalação. Para produção, pare o serviço antes de trocar o diretório e valide os acessos, pois o backup inclui o estado das contas na data da cópia. O CSV é um extrato do mês com os filtros aplicados.
 
 ## Como o saldo é calculado
+
+Em **Histórico → Patrimônio**, registre os valores do fim de cada mês ou os valores atuais se o mês estiver em andamento. O saldo da conta principal e as faturas em aberto são calculados a partir do orçamento. Cadastre outros bens, reservas e dívidas separadamente para evitar contar o mesmo saldo duas vezes. O gráfico deixa meses sem registro em branco. A conferência compara o extrato com os registros do orçamento e não modifica lançamentos nem saldos da conta principal.
+
+Em **Investimentos**, os dois usuários autorizados podem registrar operações da carteira compartilhada. Compras usam o total pago, e vendas dão baixa pelo custo médio da posição anterior. Proventos são lançados pelo valor efetivamente recebido e aparecem no mês da entrada. Este módulo não cria lançamentos de caixa nem preenche automaticamente os saldos mensais de Patrimônio. Os dados fictícios da prévia local não são transferidos.
+
+As cotações da brapi são consultadas pelo servidor ao abrir a aba ou usar **Atualizar cotações**, até uma consulta por ativo por dia e até 25 ativos por dia. O app preserva a data da cotação e o último preço disponível. Configure `BRAPI_TOKEN` no ambiente do servidor para consultar ativos fora dos exemplos públicos. No Windows, o iniciador também aceita um arquivo `brapi.dpapi` no diretório privado do banco, criado com `Read-Host -AsSecureString` e `ConvertFrom-SecureString` na mesma conta do Windows. A chave não é enviada ao navegador. A cotação manual é oferecida como alternativa.
 
 - Pix e débito reduzem o saldo quando lançados. As contas reduzem o saldo na data em que foram marcadas como pagas.
 - Uma compra no crédito gera parcelas. O pagamento da fatura afeta o caixa, inclusive se parcial. É possível informar a primeira fatura manualmente quando o cartão atribui a compra a um mês diferente do sugerido.

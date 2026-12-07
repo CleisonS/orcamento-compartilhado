@@ -282,10 +282,13 @@ small,
 .mobile-nav {
   display: none;
 }
-.overview {
+.overview,
+.lower {
   display: grid;
   grid-template-columns: minmax(255px, 1.26fr) minmax(280px, 1fr);
   gap: 14px;
+}
+.overview {
   margin-bottom: 16px;
 }
 .balance {
@@ -401,9 +404,6 @@ small,
   margin-top: 5px;
 }
 .lower {
-  display: grid;
-  grid-template-columns: minmax(0, 1.33fr) minmax(0, 1fr);
-  gap: 14px;
   align-items: start;
 }
 .list {
@@ -711,9 +711,6 @@ dialog::backdrop {
     flex-wrap: wrap;
     align-items: flex-start;
   }
-  .lower {
-    grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
-  }
 }
 @media (max-width: 760px) {
   .shell {
@@ -891,6 +888,44 @@ dialog::backdrop {
 }
 .theme-picker {
   max-width: 15rem;
+}
+.history-tabs { margin-bottom: 14px; }
+.wealth-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.wealth-totals strong { white-space: normal; overflow-wrap: anywhere; }
+.wealth-row, .wealth-month { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wealth-row { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.wealth-row:last-child { border-bottom: 0; }
+.wealth-row small { display: block; }
+.wealth-row strong, .wealth-month b { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wealth-chart { display: block; width: 100%; height: 170px; }
+.wealth-edit { margin: 0 0 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.portfolio-totals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.portfolio-filter { max-width: 12rem; margin-bottom: 14px; }
+.portfolio-item { padding: 13px 0; border-top: 1px solid var(--line); }
+.portfolio-item:last-child { padding-bottom: 0; }
+.portfolio-item dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: 8px; margin: 0; }
+.portfolio-item dt { font-size: 11px; color: var(--muted); }
+.portfolio-item dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+@media(max-width: 760px) {
+  .mobile-nav { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .mobile-nav button { font-size: clamp(8px, 2.4vw, 11px); }
+  .portfolio-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .portfolio-totals .stat:first-child { grid-column: auto; }
+}
+@media(max-width: 560px) {
+  .wealth-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wealth-totals .stat:first-child { grid-column: 1/-1; }
+}
+.next-invoice {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.next-invoice small {
+  display: block;
+  font-size: 11px;
+  margin-top: 2px;
 }
 .card-limit {
   display: grid;

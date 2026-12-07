@@ -19,6 +19,15 @@ $workingData = Join-Path $env:LOCALAPPDATA 'Em Comum'
 $env:DATA_DIR = Join-Path $workingData 'Orcamento'
 $serverPath = Join-Path $PSScriptRoot 'server.mjs'
 New-Item -ItemType Directory -Path $workingData -Force | Out-Null
+$brapiPath = Join-Path $env:DATA_DIR 'brapi.dpapi'
+if (-not $env:BRAPI_TOKEN -and (Test-Path -LiteralPath $brapiPath)) {
+    try {
+        $brapiSecret = Get-Content -LiteralPath $brapiPath | ConvertTo-SecureString
+        $env:BRAPI_TOKEN = [pscredential]::new('brapi', $brapiSecret).GetNetworkCredential().Password
+    } catch {
+        Write-Warning 'Nao foi possivel ler a chave da brapi. As cotacoes manuais continuam disponiveis.'
+    }
+}
 
 if ($PrepararAcesso) {
     $profile = $tailnet.User.PSObject.Properties[[string]$tailnet.Self.UserID].Value

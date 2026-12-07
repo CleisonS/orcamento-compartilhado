@@ -7,6 +7,7 @@ import { DatabaseSync, backup } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import QRCode from 'qrcode';
 import { categories, methods, today, dateValid, monthValid, monthOffset, monthDay, firstInvoice, invoices, cashEffect, summarize } from './finance.mjs';
+import { investmentPositions, marketQuote, payoutTypes, securityTypes, validSymbol } from './investments.mjs';
 
 const mode = process.argv[2];
 const demo = mode === 'demo';
@@ -39,6 +40,9 @@ const get = (table, key) => {
 };
 const put = (table, key, value) => db.prepare(`INSERT OR REPLACE INTO ${table} VALUES (?, ?)`).run(key, JSON.stringify(value));
 const state = () => ({ entries: load('entries'), cards: load('cards'), opening: get('settings', 'opening') });
+const investmentLedger = () => get('settings', 'investment-ledger') || { entries: [], manual: {} };
+const investmentQuotes = () => get('settings', 'investment-quotes') || {};
+let refreshingInvestments;
 db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run('opening', JSON.stringify({ date: `${today().slice(0, 7)}-01`, amount: 0, name: 'Conta principal' }));
 
 function transaction(work) {
@@ -49,6 +53,40 @@ function transaction(work) {
 
 function audit(user, action, detail) {
   db.prepare('INSERT INTO audit (actor, action, at, detail) VALUES (?, ?, ?, ?)').run(user.name, action, new Date().toISOString(), JSON.stringify(detail));
+}
+
+function readInvestments(month) {
+  const ledger = investmentLedger(), quotes = investmentQuotes();
+  const positions = investmentPositions(ledger.entries).filter(item => item.quantity > 0).map(item => {
+    const auto = quotes[item.symbol]?.quote;
+    const manual = ledger.manual[item.symbol];
+    return { ...item, quote: auto && (!manual || auto.time >= manual.time) ? auto : manual || null };
+  });
+  const income = ledger.entries.filter(item => item.kind === 'income' && item.date.startsWith(month));
+  const entries = ledger.entries.filter(item => item.date.startsWith(month));
+  const symbols = [...new Set(ledger.entries.map(item => item.symbol))];
+  const day = today();
+  const due = Object.values(quotes).filter(item => item.attempt === day).length < 25 && positions.some(item => quotes[item.symbol]?.attempt !== day);
+  return { positions, income, entries, symbols, due, configured: Boolean(process.env.BRAPI_TOKEN) };
+}
+
+function refreshInvestments() {
+  if (refreshingInvestments) return refreshingInvestments;
+  const quotes = investmentQuotes(), day = today();
+  const remaining = Math.max(0, 25 - Object.values(quotes).filter(item => item.attempt === day).length);
+  const positions = investmentPositions(investmentLedger().entries).filter(item => item.quantity > 0 && quotes[item.symbol]?.attempt !== day).slice(0, remaining);
+  refreshingInvestments = (async () => {
+    for (const position of positions) {
+      const publicSymbol = ['PETR4', 'VALE3', 'ITUB4', 'MGLU3', 'HGLG11', 'MXRF11'].includes(position.symbol);
+      let quote = null;
+      if (process.env.BRAPI_TOKEN || publicSymbol) {
+        try { quote = await marketQuote(position, process.env.BRAPI_TOKEN); } catch { /* Preserve the previous price. */ }
+      }
+      quotes[position.symbol] = { attempt: day, quote: quote || quotes[position.symbol]?.quote || null };
+    }
+    put('settings', 'investment-quotes', quotes);
+  })().finally(() => { refreshingInvestments = null; });
+  return refreshingInvestments;
 }
 
 function invite({ email, name }, role) {
@@ -318,6 +356,115 @@ async function api(req, res, url) {
     }
   }
   if (!user) fail('Entre para continuar.', 401);
+  if (path === '/api/investimentos' && ['GET', 'POST', 'DELETE'].includes(method)) {
+    if (method === 'GET') {
+      const month = url.searchParams.get('month') || today().slice(0, 7);
+      if (!monthValid(month)) fail('Mês inválido.');
+      return readInvestments(month);
+    }
+    return transaction(() => {
+      const ledger = investmentLedger();
+      const id = text(input.id, 40);
+      const existing = ledger.entries.find(item => item.id === id);
+      if (method === 'DELETE') {
+        if (!existing) fail('Movimentação não encontrada.', 404);
+        ledger.entries = ledger.entries.filter(item => item.id !== id);
+        try { investmentPositions(ledger.entries); } catch (error) { fail(error.message); }
+        if (existing.kind === 'buy' && !ledger.entries.some(item => item.kind === 'buy' && item.symbol === existing.symbol) && ledger.entries.some(item => item.kind === 'income' && item.symbol === existing.symbol)) fail('Exclua os proventos desse ativo antes de remover a última compra.');
+        audit(user, 'Movimentação de investimento excluída', { before: existing });
+      } else {
+        if (!/^[a-f0-9-]{36}$/i.test(id)) fail('Identificador de operação inválido.');
+        if (existing) return { saved: true };
+        const symbol = text(input.symbol, 8).toUpperCase();
+        if (!validSymbol(symbol) || !dateValid(input.date) || input.date > today() || !integer(input.amount, 1, 999_999_999)) fail('Confira o ativo, a data e o valor.');
+        const entry = { id, symbol, date: input.date, amount: input.amount, kind: input.kind };
+        const asset = ledger.entries.find(item => item.symbol === symbol && item.kind === 'buy');
+        if (input.kind === 'income') {
+          if (!asset || !payoutTypes.includes(input.payout)) fail('Escolha um ativo registrado e um tipo de provento.');
+          entry.payout = input.payout;
+        } else {
+          if (!['buy', 'sell'].includes(input.kind) || !integer(input.quantity, 1, 1_000_000)) fail('Informe uma quantidade válida.');
+          entry.quantity = input.quantity;
+          entry.type = asset?.type || input.type;
+          if (!securityTypes.includes(entry.type)) fail('Escolha o tipo de ativo.');
+        }
+        ledger.entries.push(entry);
+        let positions;
+        try { positions = investmentPositions(ledger.entries); } catch (error) { fail(error.message); }
+        if (positions.filter(item => item.quantity > 0).length > 25) fail('A atualização gratuita comporta até 25 ativos em carteira.');
+        audit(user, 'Movimentação de investimento registrada', { after: entry });
+      }
+      put('settings', 'investment-ledger', ledger);
+      return { saved: true };
+    });
+  }
+  if (path === '/api/investimentos/cotacoes' && method === 'POST') {
+    await refreshInvestments();
+    if (!currentUser(req)) fail('Entre para continuar.', 401);
+    return readInvestments(monthValid(input.month) ? input.month : today().slice(0, 7));
+  }
+  if (path === '/api/investimentos/cotacao-manual' && method === 'PUT') {
+    const symbol = text(input.symbol, 8).toUpperCase();
+    if (!validSymbol(symbol) || !dateValid(input.date) || input.date > today() || !integer(input.amount, 1, 999_999_999)) fail('Confira a data e a cotação.');
+    return transaction(() => {
+      const ledger = investmentLedger();
+      if (!ledger.entries.some(item => item.symbol === symbol && item.kind === 'buy')) fail('Ativo não encontrado.', 404);
+      const quote = { cents: input.amount, time: Date.parse(`${input.date}T00:00:00-03:00`), source: 'manual' };
+      audit(user, 'Cotação manual registrada', { description: symbol, before: ledger.manual[symbol], after: quote });
+      ledger.manual[symbol] = quote;
+      put('settings', 'investment-ledger', ledger);
+      return { saved: true };
+    });
+  }
+  if (path === '/api/patrimonio' && ['GET', 'PUT'].includes(method)) {
+    const month = method === 'GET' ? url.searchParams.get('month') : input.month;
+    if (!monthValid(month) || month > today().slice(0, 7)) fail('Escolha o mês atual ou um mês anterior.');
+    const key = `patrimonio:${month}`;
+    if (method === 'PUT') {
+      if (!Array.isArray(input.items) || input.items.length > 30) fail('Registre até 30 itens no mês.');
+      const readAmount = (amount, required = false) => {
+        if (amount == null && !required) return null;
+        if (!integer(amount, 0, 999_999_999)) fail('Confira os valores informados.');
+        return amount;
+      };
+      const items = input.items.map(item => {
+        const name = text(item?.name, 60);
+        if (!name || !['reserve', 'investment', 'property', 'debt'].includes(item.type)) fail('Informe um nome e um tipo para cada item.');
+        return { name, type: item.type, amount: readAmount(item.amount, true), statement: item.type === 'property' || item.type === 'debt' ? null : readAmount(item.statement) };
+      });
+      const statement = input.statement == null ? null : input.statement;
+      if (statement !== null && !integer(statement, -999_999_999, 999_999_999)) fail('Confira o saldo do extrato.');
+      const checkedDate = input.checkedDate || null;
+      const investmentReturn = input.investmentReturn ?? null;
+      if (investmentReturn !== null && !integer(investmentReturn, -999_999_999, 999_999_999)) fail('Confira o rendimento informado.');
+      if (checkedDate && (!dateValid(checkedDate) || !checkedDate.startsWith(month) || checkedDate > today())) fail('Informe uma data de conferência dentro do mês.');
+      if ((statement !== null || items.some(item => item.statement !== null)) && !checkedDate) fail('Informe a data do extrato usado na conferência.');
+      return transaction(() => {
+        const before = get('settings', key);
+        if ((before?.version ?? 0) !== input.version) fail('O patrimônio deste mês foi alterado. Atualize a página e tente novamente.', 409);
+        const snapshot = { items, statement, checkedDate, investmentReturn, version: input.version + 1 };
+        audit(user, 'Patrimônio mensal atualizado', { month, before, after: snapshot });
+        put('settings', key, snapshot);
+        return snapshot;
+      });
+    }
+    const budget = state();
+    const current = today();
+    const points = Array.from({ length: 6 }, (_, index) => monthOffset(month, index - 5)).filter(monthValid).map(period => {
+      const snapshot = get('settings', `patrimonio:${period}`);
+      const asOf = period < current.slice(0, 7) ? monthDay(period, 31) : current;
+      const balance = summarize(budget, period, current).balance;
+      const cardDebt = invoices(budget.entries.filter(entry => entry.date <= asOf), budget.cards).reduce((sum, invoice) => sum + invoice.outstanding, 0);
+      const values = { reserve: 0, investment: 0, property: 0, debt: 0 };
+      for (const item of snapshot?.items || []) values[item.type] += item.amount;
+      const assets = balance === null ? null : Math.max(0, balance) + values.reserve + values.investment + values.property;
+      const debts = cardDebt + values.debt + Math.max(0, -(balance ?? 0));
+      return { month: period, balance, cardDebt, values, assets, debts, net: snapshot && assets !== null ? assets - debts : null };
+    });
+    const snapshot = get('settings', key);
+    const checkedBalance = snapshot?.checkedDate ? summarize(budget, month, snapshot.checkedDate).balance : null;
+    return { points, snapshot, checkedBalance, previousItems: monthValid(monthOffset(month, -1)) ? get('settings', `patrimonio:${monthOffset(month, -1)}`)?.items || [] : [] };
+  }
   if (upload) {
     if (!get('cards', text(input.cardId, 40))) fail('Selecione o cartão da fatura.');
     rateLimit(`pdf:${user.id}`, 8);

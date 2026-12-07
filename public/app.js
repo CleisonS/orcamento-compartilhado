@@ -8,6 +8,7 @@ const tabs = {
   history: ['≡', 'Histórico', 'Histórico', 'Consulte e filtre as movimentações de cada mês.'],
   cards: ['▱', 'Cartões', 'Cartões e faturas', 'Veja as compras parceladas e registre pagamentos.'],
   bills: ['▤', 'Contas', 'Contas do mês', 'Acompanhe vencimentos, pagamentos e despesas recorrentes.'],
+  investments: ['↗', 'Investimentos', 'Investimentos', 'Acompanhe sua carteira, cotações e proventos recebidos.'],
   settings: ['⚙', 'Ajustes', 'Ajustes', 'Gerencie a conta principal e acompanhe as alterações.']
 };
 const types = { expense: 'Despesa', income: 'Entrada', credit: 'Compra no crédito', bill: 'Conta a pagar', payment: 'Pagamento de fatura', refund: 'Estorno' };
@@ -30,6 +31,10 @@ applyTheme();
 systemTheme.addEventListener('change', applyTheme);
 
 let session, data, selectedMonth, view = 'month', noticeTimer, loadVersion = 0, auditRows = [], members = [];
+let historyView = 'entries', assetView = 'allocation', wealth, wealthChart;
+let investmentData, investmentFilter = '';
+const symbolsTime = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' });
+const assetTypes = { reserve: 'Reserva', investment: 'Investimento', property: 'Bem', debt: 'Dívida' };
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const money = cents => cents == null ? '—' : currency.format(cents / 100);
@@ -71,18 +76,45 @@ function header() {
   const [, , title, subtitle] = tabs[view];
   return `<header class="topbar"><div><h1>${title}</h1><p>${subtitle}</p></div><div class="top-actions">
     ${view === 'settings' ? '' : `<div class="month-control"><button data-action="month" data-value="-1" aria-label="Mês anterior">‹</button><button class="month-jump" data-action="jump" aria-label="Selecionar mês">${titleCase(monthLabel(data.month))}</button><button data-action="month" data-value="1" aria-label="Próximo mês">›</button></div>`}
-    ${action('+ Novo lançamento', 'add', 'primary')}
+    ${view === 'investments' ? action('+ Registrar compra', 'investment-entry', 'primary', 'buy') : action('+ Novo lançamento', 'add', 'primary')}
   </div></header>`;
 }
 function render() {
   const name = session.user.name;
   const status = session.demo ? 'Demonstração' : 'Orçamento conjunto';
-  const pages = { month: overview, history, cards, bills, settings };
+  const pages = { month: overview, history, cards, bills, investments, settings };
   app.innerHTML = `<div class="shell"><aside class="sidebar">${brand()}<nav class="nav" aria-label="Navegação principal">${nav()}</nav><div class="account">
     <div class="identity"><span class="avatar">${esc(name[0]?.toUpperCase())}</span><div><strong>${esc(name)}</strong><br><small>${status}</small></div></div>
     ${session.demo ? '' : `<button data-action="logout">${icon('↪')}Sair</button>`}</div></aside>
     <main class="content"><div class="mobile-brand">${brand()}<span class="badge">${status}</span></div>${header()}${pages[view]()}</main>
     <nav class="mobile-nav" aria-label="Navegação principal">${nav()}</nav></div>`;
+}
+
+function investments() {
+  const { positions, income, entries, configured } = investmentData;
+  const valued = positions.filter(item => item.quote);
+  const cost = positions.reduce((sum, item) => sum + item.cost, 0);
+  const market = valued.reduce((sum, item) => sum + item.quantity * item.quote.cents, 0);
+  const complete = valued.length === positions.length;
+  const payouts = income.reduce((sum, item) => sum + item.amount, 0);
+  const totals = [['Valor de mercado', complete ? market : null], ['Custo da carteira', cost], ['Variação de preço', complete ? market - cost : null], ['Proventos no mês', payouts]];
+  const summary = `<div class="wealth-totals portfolio-totals">${totals.map(([label, value]) => `<div class="stat"><span>${label}</span><strong>${money(value)}</strong></div>`).join('')}</div>`;
+  const available = positions.filter(item => !investmentFilter || item.type === investmentFilter);
+  const filter = `<label class="portfolio-filter">Tipo de ativo<select id="investment-filter">${option('', 'Todos', investmentFilter)}${options(['Ação', 'FII', 'BDR', 'ETF'], investmentFilter)}</select></label>`;
+  const rows = available.map(item => {
+    const price = item.quote;
+    const value = price ? item.quantity * price.cents : null;
+    const timestamp = price ? (price.source === 'manual' ? date(new Date(price.time).toISOString().slice(0,10)) : symbolsTime.format(price.time)) : '';
+    const detail = price ? `${price.source === 'manual' ? 'Cotação manual' : 'Brapi'} · ${timestamp}` : 'Sem cotação disponível';
+    return `<article class="portfolio-item"><div class="panel-heading"><div><h3>${esc(item.symbol)}</h3><small>${esc(item.type)} · ${esc(detail)}</small></div><div class="actions">${action('+ Compra', 'investment-buy', '', item.symbol)}${action('Cotação manual', 'investment-manual', 'link', item.symbol)}</div></div>
+      <dl>${[['Quantidade', item.quantity], ['Preço médio', money(item.cost / item.quantity)], ['Cotação', money(price?.cents)], ['Valor da posição', money(value)], ['Variação de preço', money(value === null ? null : value - item.cost)]].map(([label, amount]) => `<div><dt>${label}</dt><dd>${amount}</dd></div>`).join('')}</dl></article>`;
+  }).join('');
+  const payoutRows = [...income].sort((a,b) => b.date.localeCompare(a.date)).map(item => wealthRow(`${item.symbol} · ${item.payout}`, item.amount, date(item.date))).join('');
+  const moves = [...entries].sort((a,b) => b.date.localeCompare(a.date)).map(item => `<div class="wealth-row"><span>${esc(item.symbol)} · ${item.kind === 'buy' ? 'Compra' : item.kind === 'sell' ? 'Venda' : esc(item.payout)}<small>${date(item.date)}${item.quantity ? ` · ${item.quantity} un.` : ''}</small></span><strong>${money(item.amount)}</strong>${action('Excluir', 'investment-delete', 'link', item.id)}</div>`).join('');
+  const note = !complete ? 'Há ativos sem cotação. Os totais de mercado e de variação ficam em branco até todos terem um preço.' : 'Carteira atual. O mês selecionado filtra os proventos e as movimentações.';
+  return panel('Resumo da carteira', note, summary, action('Atualizar cotações', 'investment-refresh')) +
+    `<div class="lower">${panel('Posições atuais', configured ? '' : 'Sem chave da brapi, cotações automáticas são limitadas aos ativos de teste.', filter + (rows || empty('Nenhuma posição para exibir.')))}${panel('Proventos no mês', '', payoutRows || empty('Nenhum provento recebido neste mês.'), positions.length || investmentData.symbols.length ? action('+ Registrar', 'investment-entry', '', 'income') : '')}</div>` +
+    panel('Movimentações do mês', '', moves || empty('Nenhuma movimentação de investimento neste mês.'), positions.length ? action('Registrar venda', 'investment-entry', '', 'sell') : '');
 }
 
 function cardName(id) { return data.cards.find(card => card.id === id)?.name || 'Cartão'; }
@@ -105,12 +137,18 @@ function overview() {
   const current = data.today.slice(0, 7);
   const caption = data.month < current ? 'Saldo registrado no fim do mês' : 'Saldo registrado da conta';
   const stats = [['↙', 'Entradas do mês', data.income, 'income'], ['↗', 'Saídas pagas', data.outflow, 'outflow'], ['◷', 'Compromissos em aberto', data.commitments, 'commitments'], ['▱', 'Faturas em aberto no mês', data.openInvoicesThisMonth, 'invoices']];
+  const future = data.invoiceList.filter(item => item.month > data.month && item.outstanding > 0);
+  const upcomingMonth = future[0]?.month;
+  const upcoming = future.filter(item => item.month === upcomingMonth);
+  const upcomingTotal = upcoming.reduce((sum, item) => sum + item.outstanding, 0);
+  const dueDates = [...new Set(upcoming.map(item => date(item.due).slice(0, 5)))];
+  const upcomingCard = upcomingMonth ? `<button class="stat next-invoice" data-action="view-invoice" data-value="${upcomingMonth}"><div><span>${upcoming.length === 1 ? 'Próxima fatura' : 'Próximas faturas'} · ${titleCase(monthLabel(upcomingMonth))}</span><small>${dueDates.length === 1 ? 'Vence em' : 'Vencimentos'} ${dueDates.join(', ')}</small></div><strong>${money(upcomingTotal)}</strong></button>` : '';
   const recent = monthEntries().slice(0, 6);
   const max = Math.max(1, ...data.spending.map(([, sum]) => Math.abs(sum)));
   const graph = data.spending.length ? `<div class="bars">${data.spending.slice(0, 7).map(([category, sum]) => `<div><div class="bar-label"><span>${esc(category)}</span><b class="${sum < 0 ? 'negative' : ''}">${money(sum)}</b></div><progress class="bar" max="${max}" value="${Math.abs(sum)}" aria-label="${esc(category)}"></progress></div>`).join('')}</div>` : empty('As categorias aparecem após o primeiro gasto do mês.');
   return `<div class="overview"><section class="balance"><div><p class="caption">${caption} · ${esc(data.opening.name)}</p><p class="amount">${money(data.balance)}</p></div>
     <p class="balance-footer">Após compromissos ${data.projected == null ? '—' : `<strong>${money(data.projected)}</strong>`}</p></section>
-    <div class="stats">${stats.map(([symbol, label, amount, name]) => `<button class="stat" data-action="detail" data-value="${name}"><b aria-hidden="true">${symbol}</b><span>${label}</span><strong>${money(amount)}</strong></button>`).join('')}</div></div>
+    <div class="stats">${stats.map(([symbol, label, amount, name]) => `<button class="stat" data-action="detail" data-value="${name}"><b aria-hidden="true">${symbol}</b><span>${label}</span><strong>${money(amount)}</strong></button>`).join('')}${upcomingCard}</div></div>
     <div class="lower">${panel('Movimentações recentes', '', recent.length ? `<div class="list">${recent.map(entryRow).join('')}</div>` : empty('Nenhuma movimentação neste mês.'), action('Ver histórico', 'nav', 'link', 'history'))}
     <div>${panel('Gastos por categoria', 'Inclui as parcelas da fatura do mês.', graph)}${data.inflows.length ? panel('Entradas por origem', '', `<div class="bars">${data.inflows.map(([label, sum]) => `<div class="bar-label"><span>${esc(label)}</span><b>${money(sum)}</b></div>`).join('')}</div>`) : ''}</div></div>`;
 }
@@ -124,13 +162,81 @@ function historyList() {
   return entries.length ? `<div class="list">${entries.map(entryRow).join('')}</div>` : empty('Nenhum lançamento para estes filtros.');
 }
 function history() {
+  const navigation = `<nav class="actions history-tabs" aria-label="Seções do histórico">${action('Lançamentos', 'history-mode', historyView === 'entries' ? 'primary' : '', 'entries')}${action('Patrimônio', 'history-mode', historyView === 'wealth' ? 'primary' : '', 'wealth')}</nav>`;
+  if (historyView === 'wealth') return navigation + wealthView();
   const actors = [...new Set(data.entries.map(item => item.actor))].sort();
-  return panel('Lançamentos do mês', '', `<div class="filters"><label>Buscar<input id="filter-search" type="search" placeholder="Ex. supermercado" value="${esc(filters.search)}"></label>
+  return navigation + panel('Lançamentos do mês', '', `<div class="filters"><label>Buscar<input id="filter-search" type="search" placeholder="Ex. supermercado" value="${esc(filters.search)}"></label>
     <label>Categoria<select id="filter-category">${option('', 'Todas', filters.category)}${options([...data.categories, 'Fatura'], filters.category)}</select></label>
     <label>Forma<select id="filter-method">${option('', 'Todas', filters.method)}${options([...data.methods, 'Crédito'], filters.method)}</select></label>
     <label>Registrado por<select id="filter-actor">${option('', 'Todos', filters.actor)}${options(actors, filters.actor)}</select></label>
     <label>Cartão<select id="filter-card">${option('', 'Todos', filters.card)}${data.cards.map(card => option(card.id, card.name, filters.card)).join('')}</select></label></div>
     <div id="history-list">${historyList()}</div>`, action('Exportar CSV', 'export'));
+}
+
+function wealthRow(label, amount, detail = '') {
+  return `<div class="wealth-row"><span>${esc(label)}${detail ? `<small>${esc(detail)}</small>` : ''}</span><strong>${money(amount)}</strong></div>`;
+}
+function wealthView() {
+  if (!wealth) return panel('Patrimônio', '', empty('Escolha o mês atual ou um mês anterior para consultar o patrimônio.'));
+  const current = wealth.points.at(-1);
+  const previous = wealth.points.at(-2);
+  const items = wealth.snapshot?.items || [];
+  const tabs = [['allocation', 'Onde está'], ['trend', 'Evolução'], ['flow', 'Para onde foi'], ['check', 'Conferência']];
+  const totals = `<div class="wealth-totals">${[['Patrimônio líquido', current.net], ['Bens e saldos', current.net === null ? null : current.assets], ['Dívidas registradas', current.debts]].map(([label,value]) => `<div class="stat"><span>${label}</span><strong>${money(value)}</strong></div>`).join('')}</div>`;
+  const controls = `<nav class="actions history-tabs" aria-label="Visões de patrimônio">${tabs.map(([key,label]) => action(label, 'asset-view', assetView === key ? 'primary' : '', key)).join('')}</nav>`;
+  const intro = panel('Patrimônio do mês', wealth.snapshot ? 'Saldos deste mês e compromissos registrados nos cartões.' : 'Registre os itens deste mês para calcular o patrimônio líquido.', totals, action(wealth.snapshot ? 'Editar valores' : 'Registrar valores', 'edit-wealth'));
+  if (assetView === 'allocation') {
+    const balances = wealthRow(data.opening.name, current.balance, 'Disponível para o dia a dia') + items.filter(item => item.type !== 'debt').map(item => wealthRow(item.name, item.amount, assetTypes[item.type])).join('');
+    const debts = wealthRow('Cartões e parcelas em aberto', current.cardDebt) + (current.balance < 0 ? wealthRow('Saldo negativo da conta', -current.balance) : '') + items.filter(item => item.type === 'debt').map(item => wealthRow(item.name, item.amount)).join('');
+    return intro + controls + `<div class="lower">${panel('Onde está o dinheiro', '', balances)}${panel('Dívidas', '', debts)}</div>`;
+  }
+  if (assetView === 'trend') {
+    const compare = current.net != null && previous?.net != null;
+    const earnings = wealth.snapshot?.investmentReturn;
+    const investmentChange = current.values.investment - (previous?.values.investment ?? 0);
+    const investmentRows = earnings == null ? wealthRow('Variação em investimentos', investmentChange) : wealthRow('Rendimento informado', earnings) + wealthRow('Demais variações nos investimentos', investmentChange - earnings);
+    const changes = compare ? wealthRow('Variação da conta principal', current.balance - previous.balance) + wealthRow('Variação em reservas', current.values.reserve - previous.values.reserve) + investmentRows + wealthRow('Variação dos bens', current.values.property - previous.values.property) + wealthRow('Efeito da variação das outras dívidas', previous.values.debt - current.values.debt) + wealthRow('Efeito da variação da dívida no cartão', previous.cardDebt - current.cardDebt) + wealthRow('Variação do patrimônio líquido', current.net - previous.net) : empty('Registre os valores deste mês e do anterior para comparar.');
+    const chart = wealth.points.some(item => item.net !== null) ? `<canvas class="wealth-chart" id="patrimonio-chart" role="img" aria-label="Valores de patrimônio detalhados abaixo"></canvas>` : '';
+    return intro + controls + panel('Evolução do patrimônio líquido', 'Meses sem registro ficam sem valor.', chart + wealth.points.map(item => `<button class="row wealth-month" data-action="goto-month" data-value="${item.month}"><span>${titleCase(monthLabel(item.month))}</span><b>${money(item.net)}</b></button>`).join('')) + panel('O que mudou no mês', 'Variação dos saldos e das dívidas registradas.', changes);
+  }
+  if (assetView === 'flow') {
+    return intro + controls + `<div class="lower">${panel('Fluxo de caixa', '', wealthRow('Entradas recebidas', data.income) + wealthRow('Saídas pagas', data.outflow) + wealthRow('Resultado do mês', data.income - data.outflow))}${panel('Gastos por categoria', 'Contas por vencimento e parcelas por fatura.', data.spending.map(([name,value]) => wealthRow(name,value)).join('') || empty('Nenhum gasto registrado neste mês.'))}</div>`;
+  }
+  const compared = (label, registered, statement) => wealthRow(label, registered, statement == null ? 'Extrato ainda não informado' : registered == null ? `No extrato ${money(statement)} · Saldo do app indisponível` : `No extrato ${money(statement)} · ${statement === registered ? 'Saldo confere' : `Diferença de ${money(statement - registered)}`}`);
+  const snapshot = wealth.snapshot;
+  return intro + controls + panel('Conferir saldos com o extrato', snapshot?.checkedDate ? `Extrato de ${date(snapshot.checkedDate)}` : 'Informe o saldo e a data do extrato em Editar valores.', compared(data.opening.name, snapshot?.checkedDate ? wealth.checkedBalance : current.balance, snapshot?.statement) + items.filter(item => ['reserve','investment'].includes(item.type)).map(item => compared(item.name,item.amount,item.statement)).join(''));
+}
+
+function drawWealthChart() {
+  wealthChart?.disconnect();
+  const canvas = document.querySelector('#patrimonio-chart');
+  if (!canvas) return;
+  const points = wealth.points;
+  const draw = () => {
+    const width = canvas.clientWidth, height = 170, scale = window.devicePixelRatio || 1;
+    if (!width) return;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext('2d'), style = getComputedStyle(canvas);
+    ctx.scale(scale, scale);
+    const values = points.map(point => point.net).filter(value => value !== null);
+    const min = Math.min(...values), max = Math.max(...values);
+    let last = null;
+    points.forEach((point,index) => {
+      const x = 24 + index * (width-48) / Math.max(1,points.length-1);
+      ctx.font = '12px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = style.getPropertyValue('--muted').trim();
+      ctx.fillText(monthLabel(point.month).slice(0,3),x,160);
+      if (point.net === null) { last = null; return; }
+      const y = min === max ? 78 : 134 - (point.net-min) / (max-min) * 116;
+      ctx.strokeStyle = ctx.fillStyle = style.getPropertyValue('--green').trim(); ctx.lineWidth = 2;
+      if (last) { ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(x,y); ctx.stroke(); }
+      ctx.beginPath(); ctx.arc(x,y,4,0,Math.PI*2); ctx.fill();
+      last = [x,y];
+    });
+  };
+  draw();
+  wealthChart = new ResizeObserver(draw);
+  wealthChart.observe(canvas);
 }
 function exportHistory() {
   const cell = value => {
@@ -284,6 +390,80 @@ function simpleDialog(title, content, label, submit) {
   showDialog(title, formMarkup(content, label));
   formHandler(dialog.querySelector('form'), submit);
 }
+function investmentDialog(kind, symbol = '') {
+  const existing = investmentData.positions.find(item => item.symbol === symbol);
+  const requestId = globalThis.crypto.randomUUID();
+  const trade = kind === 'buy' || kind === 'sell';
+  const title = { buy:'Registrar compra', sell:'Registrar venda', income:'Registrar provento', manual:'Informar cotação manual' }[kind];
+  const code = kind === 'buy' ? field('Código do ativo', input('symbol', symbol, 'required maxlength="6" pattern="[A-Za-z0-9]{4}[0-9]{1,2}" autocapitalize="characters" placeholder="Ex. BBSE3"'))
+    : kind === 'manual' ? `<p class="wide">${esc(symbol)}</p>` : field('Ativo', choices('symbol', kind === 'sell' ? investmentData.positions.map(item => item.symbol) : investmentData.symbols, symbol));
+  const type = kind === 'buy' ? field('Tipo', choices('type', ['Ação','FII','BDR','ETF'], existing?.type)) : kind === 'income' ? field('Tipo de provento', choices('payout', ['Dividendo','Rendimento','JCP'])) : '';
+  const quantity = trade ? field('Quantidade', input('quantity', '', 'type="number" required min="1" max="1000000"')) : '';
+  const labels = { buy:'Total pago, incluindo taxas', sell:'Total líquido recebido', income:'Valor líquido recebido', manual:'Preço por unidade' };
+  simpleDialog(title, code + type + field('Data', input('date', data.today, `type="date" required max="${data.today}"`)) + quantity + field(labels[kind], moneyInput('')), 'Salvar', async payload => {
+    const entry = { ...payload, symbol: kind === 'manual' ? symbol : payload.symbol, quantity: trade ? Number(payload.quantity) : undefined, amount: cents(payload.amount), kind, id: requestId };
+    await request(kind === 'manual' ? 'investimentos/cotacao-manual' : 'investimentos', kind === 'manual' ? 'PUT' : 'POST', entry);
+    if (kind !== 'manual') selectedMonth = payload.date.slice(0, 7);
+    await afterSave(kind === 'manual' ? 'Cotação manual registrada.' : 'Movimentação registrada.');
+  });
+}
+
+let quoteRefresh;
+function updateInvestmentQuotes(revision = loadVersion, manual = false) {
+  const month = data.month;
+  quoteRefresh ??= request('investimentos/cotacoes', 'POST', { month }).finally(() => { quoteRefresh = null; });
+  return quoteRefresh.then(async () => {
+    if (revision !== loadVersion || view !== 'investments') return;
+    const updated = await request(`investimentos?month=${month}`);
+    if (revision !== loadVersion || view !== 'investments') return;
+    investmentData = updated;
+    render();
+    if (manual) notify('Cotações conferidas. A data da última cotação aparece em cada ativo.');
+  });
+}
+function editWealth() {
+  const snapshot = wealth.snapshot;
+  const editingMonth = data.month;
+  const rows = snapshot?.items ?? wealth.previousItems;
+  showDialog('Registrar patrimônio', formMarkup(`<p class="wide muted">${titleCase(monthLabel(editingMonth))}. Use os saldos do fim do mês, ou de hoje no mês atual.${!snapshot && rows.length ? ' Os valores do mês anterior foram preenchidos como referência. Confira antes de salvar.' : ''}</p>
+    <div class="wide" data-wealth-items></div><div class="wide"><button class="button" type="button" data-add-asset>+ Adicionar item</button></div>
+    ${field('Saldo da conta principal no extrato (opcional)', input('statement', amountInput(snapshot?.statement), 'inputmode="decimal"'))}
+    ${field('Data da conferência pelo extrato', input('checkedDate', snapshot?.checkedDate, `type="date" min="${editingMonth}-01" max="${data.today}"`))}
+    ${field('Rendimento dos investimentos no mês (opcional)', input('investmentReturn', amountInput(snapshot?.investmentReturn), 'inputmode="decimal"'), true)}`, 'Salvar'));
+  const form = dialog.querySelector('form'), list = form.querySelector('[data-wealth-items]');
+  let counter = 0;
+  function addItem(item = {}) {
+    if (list.children.length >= 30) { notify('O limite é de 30 itens por mês.'); return; }
+    const row = document.createElement('fieldset');
+    const id = counter++;
+    row.className = 'wealth-edit fields';
+    row.dataset.index = id;
+    row.innerHTML = field('Nome', input(`name-${id}`, item.name, 'required maxlength="60" placeholder="Ex. Reserva de emergência"')) +
+      field('Tipo', select(`type-${id}`, Object.entries(assetTypes).map(([key,label]) => option(key,label,item.type)).join(''))) +
+      field('Valor registrado em reais', input(`amount-${id}`, amountInput(item.amount), 'required inputmode="decimal"')) +
+      field('Valor no extrato (opcional)', input(`statement-${id}`, amountInput(snapshot ? item.statement : null), 'inputmode="decimal"')) +
+      '<button type="button" class="button danger" data-remove-asset>Remover item</button>';
+    const type = row.querySelector(`[name="type-${id}"]`);
+    const statement = row.querySelector(`[name="statement-${id}"]`);
+    const toggle = () => { statement.disabled = ['property','debt'].includes(type.value); statement.closest('label').hidden = statement.disabled; };
+    type.addEventListener('change', toggle);
+    toggle();
+    row.querySelector('[data-remove-asset]').addEventListener('click', () => row.remove());
+    list.append(row);
+    return row;
+  }
+  rows.forEach(addItem);
+  form.querySelector('[data-add-asset]').addEventListener('click', () => addItem()?.querySelector('input').focus());
+  formHandler(form, async payload => {
+    const parse = value => value?.trim() ? cents(value, true) : null;
+    const items = [...list.children].map(row => {
+      const id = row.dataset.index;
+      return { name: payload[`name-${id}`], type: payload[`type-${id}`], amount: parse(payload[`amount-${id}`]), statement: parse(payload[`statement-${id}`]) };
+    });
+    await request('patrimonio', 'PUT', { month: editingMonth, version: snapshot?.version ?? 0, items, statement: parse(payload.statement), checkedDate: payload.checkedDate, investmentReturn: parse(payload.investmentReturn) });
+    await afterSave('Patrimônio atualizado.');
+  });
+}
 function showDetail(kind) {
   if (kind === 'invoices') {
     view = 'cards';
@@ -397,7 +577,15 @@ async function load() {
     if (revision !== loadVersion) return;
     [data, auditRows, members] = results;
     selectedMonth = data.month;
+    const nextWealth = view === 'history' && historyView === 'wealth' && data.month <= data.today.slice(0,7)
+      ? await request(`patrimonio?month=${data.month}`) : null;
+    const nextInvestments = view === 'investments' ? await request(`investimentos?month=${data.month}`) : null;
+    if (revision !== loadVersion) return;
+    wealth = nextWealth;
+    investmentData = nextInvestments;
     render();
+    drawWealthChart();
+    if (investmentData?.due) updateInvestmentQuotes(revision).catch(() => {});
   } catch (error) {
     if (error.status !== 401) throw error;
     if (revision !== loadVersion) return;
@@ -434,6 +622,17 @@ document.addEventListener('click', async event => {
       renderAuth();
     }
     if (task === 'nav') { view = value; await load(); window.scrollTo(0, 0); }
+    if (task === 'history-mode') { historyView = value; await load(); }
+    if (task === 'asset-view') { assetView = value; render(); drawWealthChart(); }
+    if (task === 'edit-wealth') editWealth();
+    if (task === 'investment-entry') investmentDialog(value);
+    if (task === 'investment-buy') investmentDialog('buy', value);
+    if (task === 'investment-manual') investmentDialog('manual', value);
+    if (task === 'investment-refresh') { button.disabled = true; try { await updateInvestmentQuotes(loadVersion, true); } finally { button.disabled = false; } }
+    if (task === 'investment-delete') simpleDialog('Excluir movimentação', '<p class="wide muted">A exclusão recalcula a carteira e o total de proventos do mês.</p>', 'Excluir', async () => {
+      await request('investimentos', 'DELETE', { id: value });
+      await afterSave('Movimentação excluída.');
+    });
     if (task === 'month') await changeMonth(Number(value));
     if (task === 'jump') simpleDialog('Ir para mês', field('Mês', input('month', data.month, 'type="month" required placeholder="AAAA-MM"'), true), 'Abrir mês', async payload => {
       if (!/^20\d\d-(0[1-9]|1[0-2])$/.test(payload.month)) throw new Error('Informe um mês válido no formato AAAA-MM.');
@@ -483,10 +682,12 @@ document.addEventListener('input', event => {
   document.querySelector('#history-list').innerHTML = historyList();
 });
 document.addEventListener('change', event => {
+  if (event.target.id === 'investment-filter') { investmentFilter = event.target.value; render(); document.querySelector('#investment-filter')?.focus(); return; }
   if (event.target.id !== 'theme-preference' || !Object.hasOwn(themeOptions, event.target.value)) return;
   theme = event.target.value;
   try { localStorage.setItem('em-comum-theme', theme); } catch { /* Keep the selection for the current page. */ }
   applyTheme();
+  drawWealthChart();
 });
 dialog.addEventListener('close', () => { if (!dialog.open) dialog.replaceChildren(); });
 window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
